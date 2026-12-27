@@ -32,6 +32,7 @@
 /* Forward declaration */
 static struct buffer_entry *get_iio_buffer_entry(
 		struct parser_pdata *pdata, const struct iiod_command *cmd);
+static void put_iio_buffer_entry(struct buffer_entry *entry);
 
 static SLIST_HEAD(BufferList, buffer_entry) bufferlist;
 
@@ -53,11 +54,18 @@ static void free_block_entry(struct block_entry *entry)
 	free(entry);
 }
 
+/* The entry must be marked as closing, and buflist_lock released. */
 static void free_buffer_entry(struct buffer_entry *entry)
 {
 	struct block_entry *block_entry, *block_next;
 
 	iio_buffer_stream_cancel(entry->buf_stream);
+
+	/* Another connection can still be handling a command for this buffer */
+	iio_mutex_lock(buflist_lock);
+	while (entry->nb_users)
+		iio_cond_wait(entry->unused_cond, buflist_lock, -1);
+	iio_mutex_unlock(buflist_lock);
 
 	if (!NO_THREADS) {
 		iio_task_stop(entry->dequeue_task);
@@ -77,6 +85,15 @@ static void free_buffer_entry(struct buffer_entry *entry)
 	iio_mutex_unlock(entry->lock);
 
 	iio_buffer_close(entry->buf_stream);
+
+	/* The connection that opened the buffer can be waiting for this */
+	iio_mutex_lock(buflist_lock);
+	SLIST_REMOVE(&bufferlist, entry, buffer_entry, entry);
+	iio_cond_signal(entry->closed_cond);
+	iio_mutex_unlock(buflist_lock);
+
+	iio_cond_destroy(entry->closed_cond);
+	iio_cond_destroy(entry->unused_cond);
 	iio_mutex_destroy(entry->lock);
 	free(entry->words);
 	free(entry);
@@ -442,6 +459,7 @@ static void handle_open_buffer(struct parser_pdata *pdata, const struct iiod_com
 	if (!iio_err(entry)) {
 		/* No error? This buffer already exists, so return
 		 * -EEXIST. */
+		put_iio_buffer_entry(entry);
 		ret = -EEXIST;
 		goto err_send_response;
 	}
@@ -506,24 +524,34 @@ static void handle_open_buffer(struct parser_pdata *pdata, const struct iiod_com
 	if (ret)
 		goto err_destroy_dequeue_task;
 
+	entry->unused_cond = iio_cond_create();
+	ret = iio_err(entry->unused_cond);
+	if (ret)
+		goto err_destroy_lock;
+
+	entry->closed_cond = iio_cond_create();
+	ret = iio_err(entry->closed_cond);
+	if (ret)
+		goto err_destroy_unused_cond;
+
 	iio_mutex_lock(buflist_lock);
 	if (!iio_err(get_iio_buffer_entry_unlocked(pdata, cmd))) {
 		iio_mutex_unlock(buflist_lock);
 		ret = -EEXIST;
-		goto err_destroy_lock;
+		goto err_destroy_closed_cond;
 	}
 	iio_mutex_unlock(buflist_lock);
 
 	buf = iio_device_get_buffer(dev, entry->idx);
 	if (!buf) {
 		ret = -ENODEV;
-		goto err_destroy_lock;
+		goto err_destroy_closed_cond;
 	}
 
 	buf_stream = iio_buffer_open(buf, mask);
 	ret = iio_err(buf_stream);
 	if (ret)
-		goto err_destroy_lock;
+		goto err_destroy_closed_cond;
 
 	/* Rewrite the "words" bitmask according to the mask object,
 	 * which may have been modified when creating the buffer. */
@@ -559,6 +587,10 @@ static void handle_open_buffer(struct parser_pdata *pdata, const struct iiod_com
 	iiod_io_send_response(io, (int32_t)data.size, &data, 1);
 	return;
 
+err_destroy_closed_cond:
+	iio_cond_destroy(entry->closed_cond);
+err_destroy_unused_cond:
+	iio_cond_destroy(entry->unused_cond);
 err_destroy_lock:
 	iio_mutex_destroy(entry->lock);
 err_destroy_dequeue_task:
@@ -575,6 +607,7 @@ err_send_response:
 	iiod_io_send_response_code(io, ret);
 }
 
+/* The entry stays valid until put_iio_buffer_entry() is called. */
 static struct buffer_entry *get_iio_buffer_entry(
 		struct parser_pdata *pdata, const struct iiod_command *cmd)
 {
@@ -582,9 +615,23 @@ static struct buffer_entry *get_iio_buffer_entry(
 
 	iio_mutex_lock(buflist_lock);
 	entry = get_iio_buffer_entry_unlocked(pdata, cmd);
+	if (!iio_err(entry)) {
+		if (entry->closing)
+			entry = iio_ptr(-EBADF);
+		else
+			entry->nb_users++;
+	}
 	iio_mutex_unlock(buflist_lock);
 
 	return entry;
+}
+
+static void put_iio_buffer_entry(struct buffer_entry *entry)
+{
+	iio_mutex_lock(buflist_lock);
+	if (--entry->nb_users == 0)
+		iio_cond_signal(entry->unused_cond);
+	iio_mutex_unlock(buflist_lock);
 }
 
 static struct iio_block *get_iio_block_unlocked(struct buffer_entry *entry_buf,
@@ -630,12 +677,14 @@ static void handle_close_buffer(struct parser_pdata *pdata, const struct iiod_co
 
 	entry = get_iio_buffer_entry_unlocked(pdata, cmd);
 	ret = iio_err(entry);
+	if (!ret && entry->closing)
+		ret = -EBADF;
 	if (ret) {
 		iio_mutex_unlock(buflist_lock);
 		goto out_send_response;
 	}
 
-	SLIST_REMOVE(&bufferlist, entry, buffer_entry, entry);
+	entry->closing = true;
 	iio_mutex_unlock(buflist_lock);
 	free_buffer_entry(entry);
 	ret = 0;
@@ -673,6 +722,8 @@ static void handle_set_enabled_buffer(struct parser_pdata *pdata, const struct i
 
 		ret = iio_buffer_stream_stop(entry->buf_stream);
 	}
+
+	put_iio_buffer_entry(entry);
 
 out_send_response:
 	iiod_io_send_response_code(io, ret);
@@ -726,13 +777,13 @@ static void handle_create_block(struct parser_pdata *pdata, const struct iiod_co
 		/* No error? This block already exists, so return
 		 * -EEXIST. */
 		ret = -EEXIST;
-		goto out_send_response;
+		goto out_put_entry;
 	}
 
 	block = iio_buffer_stream_create_block(buf_entry->buf_stream, (size_t)block_size);
 	ret = iio_err(block);
 	if (ret)
-		goto out_send_response;
+		goto out_put_entry;
 
 	entry = zalloc(sizeof(*entry));
 	if (!entry) {
@@ -780,7 +831,7 @@ static void handle_create_block(struct parser_pdata *pdata, const struct iiod_co
 	SLIST_INSERT_HEAD(&buf_entry->blocklist, entry, entry);
 	iio_mutex_unlock(buf_entry->lock);
 
-	goto out_send_response;
+	goto out_put_entry;
 
 out_destroy_token:
 	iio_task_token_destroy(entry->enqueue_token);
@@ -788,6 +839,8 @@ out_free_entry:
 	free(entry);
 out_block_destroy:
 	iio_block_destroy(block);
+out_put_entry:
+	put_iio_buffer_entry(buf_entry);
 out_send_response:
 	iiod_io_send_response_code(io, ret);
 	iiod_io_unref(io);
@@ -813,6 +866,7 @@ static void handle_free_block(struct parser_pdata *pdata, const struct iiod_comm
 	ret = iio_err(block);
 	if (ret) {
 		iio_mutex_unlock(buf_entry->lock);
+		put_iio_buffer_entry(buf_entry);
 		goto out_send_response;
 	}
 
@@ -827,6 +881,7 @@ static void handle_free_block(struct parser_pdata *pdata, const struct iiod_comm
 	free_block_entry(entry);
 
 	iio_mutex_unlock(buf_entry->lock);
+	put_iio_buffer_entry(buf_entry);
 
 	IIO_DEBUG("Block %u freed.\n", cmd->code);
 
@@ -908,6 +963,7 @@ static void handle_transfer_block(struct parser_pdata *pdata, const struct iiod_
 
 out_unlock:
 	iio_mutex_unlock(entry->lock);
+	put_iio_buffer_entry(entry);
 	/* The return code and/or data will be sent from the task handler. */
 	return;
 out_send_response:
@@ -916,6 +972,7 @@ out_send_response:
 	io = block_entry->io;
 	iiod_io_ref(io);
 	iio_mutex_unlock(entry->lock);
+	put_iio_buffer_entry(entry);
 	iiod_io_send_response_code(io, ret);
 	iiod_io_unref(io);
 }
@@ -951,6 +1008,7 @@ static void handle_retry_dequeue_block(struct parser_pdata *pdata, const struct 
 
 out_unlock:
 	iio_mutex_unlock(entry->lock);
+	put_iio_buffer_entry(entry);
 	/* The return code and/or data will be sent from the task handler. */
 	return;
 
@@ -960,6 +1018,7 @@ out_send_response:
 	io = block_entry->io;
 	iiod_io_ref(io);
 	iio_mutex_unlock(entry->lock);
+	put_iio_buffer_entry(entry);
 	iiod_io_send_response_code(io, ret);
 	iiod_io_unref(io);
 }
@@ -1328,21 +1387,39 @@ static const struct iiod_responder_ops iiod_responder_ops = {
 	.discard = iiod_discard,
 };
 
+static struct buffer_entry *get_client_buffer_entry_unlocked(struct parser_pdata *pdata)
+{
+	struct buffer_entry *entry;
+
+	SLIST_FOREACH(entry, &bufferlist, entry)
+	{
+		if (entry->pdata == pdata)
+			return entry;
+	}
+
+	return NULL;
+}
+
 static void iiod_responder_free_resources(struct parser_pdata *pdata)
 {
-	struct buffer_entry *buf_entry, *buf_next;
+	struct buffer_entry *buf_entry;
 	struct evstream_entry *ev_entry, *ev_next;
 
 	iio_mutex_lock(buflist_lock);
 
-	for (buf_entry = SLIST_FIRST(&bufferlist); buf_entry; buf_entry = buf_next) {
-		buf_next = SLIST_NEXT(buf_entry, entry);
-
-		/* Only free the buffers that this client created */
-		if (buf_entry->pdata == pdata) {
-			SLIST_REMOVE(&bufferlist, buf_entry, buffer_entry, entry);
-			free_buffer_entry(buf_entry);
+	/* Only free the buffers that this client created */
+	while ((buf_entry = get_client_buffer_entry_unlocked(pdata))) {
+		if (buf_entry->closing) {
+			/* Another connection is closing this buffer. It still
+			 * needs the responder of this one, so wait for it. */
+			iio_cond_wait(buf_entry->closed_cond, buflist_lock, -1);
+			continue;
 		}
+
+		buf_entry->closing = true;
+		iio_mutex_unlock(buflist_lock);
+		free_buffer_entry(buf_entry);
+		iio_mutex_lock(buflist_lock);
 	}
 
 	iio_mutex_unlock(buflist_lock);
