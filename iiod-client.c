@@ -151,19 +151,17 @@ static ssize_t iiod_client_read_integer(struct iiod_client *client, int *val)
 	return 0;
 }
 
-static ssize_t iiod_client_write_all(struct iiod_client *client, const void *src, size_t len)
+static ssize_t iiod_client_write_all_timeout(
+		struct iiod_client *client, const void *src, size_t len, int timeout_ms)
 {
 	const struct iiod_client_ops *ops = client->ops;
 	struct iiod_client_pdata *desc = client->desc;
 	uintptr_t ptr = (uintptr_t)src;
-	int remaining = 0, timeout_ms = client->params->timeout_ms;
+	int remaining = 0;
 	uint64_t start_time, diff_ms;
 	ssize_t ret;
 
 	start_time = iiod_responder_read_counter_us();
-
-	if (iiod_client_uses_binary_interface(client))
-		timeout_ms = -1;
 
 	while (len) {
 		diff_ms = (iiod_responder_read_counter_us() - start_time) / 1000;
@@ -196,6 +194,11 @@ static ssize_t iiod_client_write_all(struct iiod_client *client, const void *src
 	return (ssize_t)(ptr - (uintptr_t)src);
 }
 
+static ssize_t iiod_client_write_all(struct iiod_client *client, const void *src, size_t len)
+{
+	return iiod_client_write_all_timeout(client, src, len, client->params->timeout_ms);
+}
+
 static int iiod_client_exec_command(struct iiod_client *client, const char *cmd)
 {
 	int resp;
@@ -209,18 +212,16 @@ static int iiod_client_exec_command(struct iiod_client *client, const char *cmd)
 	return ret < 0 ? (int)ret : resp;
 }
 
-static ssize_t iiod_client_read_all(struct iiod_client *client, void *dst, size_t len)
+static ssize_t iiod_client_read_all_timeout(
+		struct iiod_client *client, void *dst, size_t len, int timeout_ms)
 {
 	const struct iiod_client_ops *ops = client->ops;
 	uintptr_t ptr = (uintptr_t)dst;
-	int remaining = 0, timeout_ms = client->params->timeout_ms;
+	int remaining = 0;
 	uint64_t start_time, diff_ms;
 	ssize_t ret;
 
 	start_time = iiod_responder_read_counter_us();
-
-	if (iiod_client_uses_binary_interface(client))
-		timeout_ms = -1;
 
 	while (len) {
 		diff_ms = (iiod_responder_read_counter_us() - start_time) / 1000;
@@ -251,6 +252,11 @@ static ssize_t iiod_client_read_all(struct iiod_client *client, void *dst, size_
 	}
 
 	return (ssize_t)(ptr - (uintptr_t)dst);
+}
+
+static ssize_t iiod_client_read_all(struct iiod_client *client, void *dst, size_t len)
+{
+	return iiod_client_read_all_timeout(client, dst, len, client->params->timeout_ms);
 }
 
 static void iiod_client_cancel(struct iiod_client *client)
@@ -497,8 +503,8 @@ int iiod_client_set_timeout(struct iiod_client *client, int timeout)
 	return ret;
 }
 
-static int iiod_client_discard(
-		struct iiod_client *client, char *buf, size_t buf_len, size_t to_discard)
+static int iiod_client_discard(struct iiod_client *client, char *buf, size_t buf_len,
+		size_t to_discard, int timeout_ms)
 {
 	do {
 		size_t read_len;
@@ -509,7 +515,7 @@ static int iiod_client_discard(
 		else
 			read_len = to_discard;
 
-		ret = iiod_client_read_all(client, buf, read_len);
+		ret = iiod_client_read_all_timeout(client, buf, read_len, timeout_ms);
 		if (ret < 0)
 			return (int)ret;
 
@@ -696,7 +702,7 @@ ssize_t iiod_client_attr_read(
 		goto out_unlock;
 
 	if ((size_t)ret + 1 > len) {
-		iiod_client_discard(client, dest, len, ret + 1);
+		iiod_client_discard(client, dest, len, ret + 1, client->params->timeout_ms);
 		ret = -EIO;
 		goto out_unlock;
 	}
@@ -930,6 +936,9 @@ static int iiod_client_cmd(const struct iiod_command *cmd, struct iiod_command_d
 	return -EINVAL;
 }
 
+/* The callbacks run in the threads of the responder, where a request has its
+ * own timeout. They must not read client->responder or client->params, which
+ * other threads change. */
 static ssize_t iiod_client_read_cb(void *d, const struct iiod_buf *buf, size_t nb)
 {
 	struct iiod_client *client = d;
@@ -937,7 +946,7 @@ static ssize_t iiod_client_read_cb(void *d, const struct iiod_buf *buf, size_t n
 	unsigned int i;
 
 	for (i = 0; i < nb; i++) {
-		ret = iiod_client_read_all(client, buf[i].ptr, buf[i].size);
+		ret = iiod_client_read_all_timeout(client, buf[i].ptr, buf[i].size, -1);
 		if (ret <= 0)
 			return ret;
 
@@ -954,7 +963,7 @@ static ssize_t iiod_client_write_cb(void *d, const struct iiod_buf *buf, size_t 
 	unsigned int i;
 
 	for (i = 0; i < nb; i++) {
-		ret = iiod_client_write_all(client, buf[i].ptr, buf[i].size);
+		ret = iiod_client_write_all_timeout(client, buf[i].ptr, buf[i].size, -1);
 		if (ret <= 0)
 			return ret;
 
@@ -970,7 +979,7 @@ static ssize_t iiod_client_discard_cb(void *d, size_t bytes)
 	char buf[0x1000];
 	int ret;
 
-	ret = iiod_client_discard(client, buf, sizeof(buf), bytes);
+	ret = iiod_client_discard(client, buf, sizeof(buf), bytes, -1);
 	if (ret < 0)
 		return ret;
 

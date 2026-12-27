@@ -712,7 +712,9 @@ struct iiod_responder *iiod_responder_create_sync(const struct iiod_responder_op
 
 void iiod_responder_stop(struct iiod_responder *priv)
 {
+	iio_mutex_lock(priv->lock);
 	priv->thrd_stop = true;
+	iio_mutex_unlock(priv->lock);
 }
 
 void iiod_responder_destroy(struct iiod_responder *priv)
