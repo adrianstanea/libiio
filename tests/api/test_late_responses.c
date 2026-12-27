@@ -481,6 +481,37 @@ TEST_FUNCTION(block_response_ends_after_timeout)
 	check_block_after_timeout(0, LATE_MS);
 }
 
+TEST_FUNCTION(late_response_is_not_taken_for_the_next_one)
+{
+	struct iio_context *ctx = open_context();
+	unsigned int i;
+	char buf[16];
+	ssize_t ret;
+
+	/* The response comes while the next request waits. */
+	set_late(IIOD_OP_READ_ATTR, LATE_MS, 0);
+	ret = read_attr(ctx, "first", buf, sizeof(buf));
+	TEST_ASSERT_EQ(ret, -ETIMEDOUT, "Reading the attribute times out");
+
+	for (i = 0; i < 3; i++) {
+		ret = read_attr(ctx, "second", buf, sizeof(buf));
+		TEST_ASSERT(ret > 0 && !strcmp(buf, "second"), "Second attribute is correct");
+		ret = read_attr(ctx, "first", buf, sizeof(buf));
+		TEST_ASSERT(ret > 0 && !strcmp(buf, "first"), "First attribute is correct");
+	}
+
+	/* The next request times out as well. */
+	set_late(IIOD_OP_READ_ATTR, TIMEOUT_MS * 5 / 2, 0);
+	ret = read_attr(ctx, "first", buf, sizeof(buf));
+	TEST_ASSERT_EQ(ret, -ETIMEDOUT, "Reading the first attribute times out");
+	ret = read_attr(ctx, "first", buf, sizeof(buf));
+	TEST_ASSERT_EQ(ret, -ETIMEDOUT, "Reading it again times out");
+	ret = read_attr(ctx, "second", buf, sizeof(buf));
+	TEST_ASSERT(ret > 0 && !strcmp(buf, "second"), "Second attribute is correct");
+
+	iio_context_destroy(ctx);
+}
+
 int main(void)
 {
 	DEBUG_PRINT("=== libiio Late Responses Tests ===\n\n");
@@ -500,6 +531,7 @@ int main(void)
 	RUN_TEST(event_stream_is_closed_while_event_arrives);
 	RUN_TEST(block_response_starts_after_timeout);
 	RUN_TEST(block_response_ends_after_timeout);
+	RUN_TEST(late_response_is_not_taken_for_the_next_one);
 
 	TEST_SUMMARY();
 	return 0;
