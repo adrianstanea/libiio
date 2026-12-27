@@ -281,6 +281,7 @@ struct iiod_client *iiod_client_new(const struct iio_context_params *params,
 	client->ops = ops;
 	client->desc = desc;
 	client->responder = NULL;
+	client->byte_stream = false;
 	client->next_evstream_idx = (uint16_t)-1;
 
 	err = iiod_client_enable_binary(client);
