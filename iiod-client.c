@@ -352,8 +352,15 @@ const struct iio_device *iiod_client_get_trigger(
 	unsigned int name_len;
 	int ret;
 
-	if (iiod_client_uses_binary_interface(client))
-		return iiod_client_get_trigger_new(client, dev);
+	if (iiod_client_uses_binary_interface(client)) {
+		const struct iio_device *trigger;
+
+		iio_mutex_lock(client->lock);
+		trigger = iiod_client_get_trigger_new(client, dev);
+		iio_mutex_unlock(client->lock);
+
+		return trigger;
+	}
 
 	iio_snprintf(buf, sizeof(buf), "GETTRIG %s\r\n", iio_device_get_id(dev));
 
@@ -421,8 +428,13 @@ int iiod_client_set_trigger(struct iiod_client *client, const struct iio_device 
 	char buf[1024];
 	int ret;
 
-	if (iiod_client_uses_binary_interface(client))
-		return iiod_client_set_trigger_new(client, dev, trigger);
+	if (iiod_client_uses_binary_interface(client)) {
+		iio_mutex_lock(client->lock);
+		ret = iiod_client_set_trigger_new(client, dev, trigger);
+		iio_mutex_unlock(client->lock);
+
+		return ret;
+	}
 
 	if (trigger) {
 		iio_snprintf(buf, sizeof(buf), "SETTRIG %s %s\r\n", iio_device_get_id(dev),
@@ -471,6 +483,7 @@ int iiod_client_set_timeout(struct iiod_client *client, int timeout)
 	if (iiod_client_uses_binary_interface(client)) {
 		struct iiod_command cmd;
 
+		iio_mutex_lock(client->lock);
 		iiod_responder_set_timeout(client->responder, timeout);
 
 		cmd.op = IIOD_OP_TIMEOUT;
@@ -478,6 +491,7 @@ int iiod_client_set_timeout(struct iiod_client *client, int timeout)
 
 		io = iiod_responder_get_default_io(client->responder);
 		ret = iiod_io_exec_simple_command(io, &cmd);
+		iio_mutex_unlock(client->lock);
 	} else {
 		char buf[1024];
 
@@ -649,8 +663,13 @@ ssize_t iiod_client_attr_read(
 	char buf[1024];
 	ssize_t ret;
 
-	if (iiod_client_uses_binary_interface(client))
-		return iiod_client_read_attr_new(client, attr, dest, len);
+	if (iiod_client_uses_binary_interface(client)) {
+		iio_mutex_lock(client->lock);
+		ret = iiod_client_read_attr_new(client, attr, dest, len);
+		iio_mutex_unlock(client->lock);
+
+		return ret;
+	}
 
 	switch (attr->type) {
 	case IIO_ATTR_TYPE_CHANNEL:
@@ -860,8 +879,13 @@ ssize_t iiod_client_attr_write(struct iiod_client *client, const struct iio_attr
 	ssize_t ret;
 	int resp;
 
-	if (iiod_client_uses_binary_interface(client))
-		return iiod_client_write_attr_new(client, attr, src, len);
+	if (iiod_client_uses_binary_interface(client)) {
+		iio_mutex_lock(client->lock);
+		ret = iiod_client_write_attr_new(client, attr, src, len);
+		iio_mutex_unlock(client->lock);
+
+		return ret;
+	}
 
 	switch (attr->type) {
 	case IIO_ATTR_TYPE_CHANNEL:
@@ -1009,8 +1033,13 @@ static int iiod_client_send_print(struct iiod_client *client, void *buf, size_t 
 	struct iiod_io *io = iiod_responder_get_default_io(client->responder);
 	struct iiod_command cmd = { .op = IIOD_OP_PRINT };
 	struct iiod_buf iiod_buf = { .ptr = buf, .size = buf_len };
+	int ret;
 
-	return iiod_io_exec_command(io, &cmd, NULL, &iiod_buf);
+	iio_mutex_lock(client->lock);
+	ret = iiod_io_exec_command(io, &cmd, NULL, &iiod_buf);
+	iio_mutex_unlock(client->lock);
+
+	return ret;
 }
 
 static struct iio_context *iiod_client_create_context_private_new(struct iiod_client *client,
@@ -1488,6 +1517,7 @@ struct iiod_client_buffer_pdata *iiod_client_open_buffer(struct iiod_client *cli
 	pdata->mask = mask;
 
 	if (iiod_client_uses_binary_interface(client)) {
+		iio_mutex_lock(client->lock);
 		io = iiod_responder_get_default_io(client->responder);
 
 		cmd.op = IIOD_OP_OPEN_BUFFER;
@@ -1499,6 +1529,7 @@ struct iiod_client_buffer_pdata *iiod_client_open_buffer(struct iiod_client *cli
 		buf.size = mask->words * 4;
 
 		err = iiod_io_exec_command(io, &cmd, &buf, &buf);
+		iio_mutex_unlock(client->lock);
 		if (err < 0)
 			goto err_free_pdata;
 	}
@@ -1517,6 +1548,7 @@ void iiod_client_close_buffer(struct iiod_client_buffer_pdata *pdata)
 	struct iiod_command cmd;
 
 	if (iiod_client_uses_binary_interface(client)) {
+		iio_mutex_lock(client->lock);
 		io = iiod_responder_get_default_io(client->responder);
 
 		cmd.op = IIOD_OP_CLOSE_BUFFER;
@@ -1524,6 +1556,7 @@ void iiod_client_close_buffer(struct iiod_client_buffer_pdata *pdata)
 		cmd.code = pdata->idx;
 
 		iiod_io_exec_simple_command(io, &cmd);
+		iio_mutex_unlock(client->lock);
 	}
 
 	free(pdata);
@@ -1565,9 +1598,12 @@ int iiod_client_enable_buffer(
 	cmd.dev = (uint8_t)iio_device_get_index(pdata->dev);
 	cmd.code = pdata->idx;
 
+	iio_mutex_lock(client->lock);
 	io = iiod_responder_get_default_io(client->responder);
+	err = iiod_io_exec_simple_command(io, &cmd);
+	iio_mutex_unlock(client->lock);
 
-	return iiod_io_exec_simple_command(io, &cmd);
+	return err;
 }
 
 struct iio_block_pdata *iiod_client_create_block(
@@ -1599,7 +1635,9 @@ struct iio_block_pdata *iiod_client_create_block(
 	if (!block->data)
 		goto err_free_mutex;
 
+	iio_mutex_lock(client->lock);
 	block->idx = pdata->next_block_idx++;
+	iio_mutex_unlock(client->lock);
 
 	block->io = iiod_responder_create_io(client->responder, block->idx + 1);
 	ret = iio_err(block->io);
@@ -1652,8 +1690,10 @@ void iiod_client_free_block(struct iio_block_pdata *block)
 	iiod_io_cancel(block->io);
 	iiod_io_unref(block->io);
 
+	iio_mutex_lock(client->lock);
 	io = iiod_responder_get_default_io(client->responder);
 	iiod_io_exec_simple_command(io, &cmd);
+	iio_mutex_unlock(client->lock);
 
 	free(block->data);
 	iio_mutex_destroy(block->lock);
@@ -1809,7 +1849,7 @@ struct iio_event_stream_pdata *iiod_client_open_event_stream(
 		struct iiod_client *client, const struct iio_device *dev)
 {
 	struct iio_event_stream_pdata *pdata;
-	uint16_t idx = client->next_evstream_idx--;
+	uint16_t idx;
 	struct iiod_command cmd = {
 		.op = IIOD_OP_CREATE_EVSTREAM,
 		.dev = (uint8_t)iio_device_get_index(dev),
@@ -1818,6 +1858,10 @@ struct iio_event_stream_pdata *iiod_client_open_event_stream(
 
 	if (!iiod_client_uses_binary_interface(client))
 		return iio_ptr(-ENOSYS);
+
+	iio_mutex_lock(client->lock);
+	idx = client->next_evstream_idx--;
+	iio_mutex_unlock(client->lock);
 
 	pdata = zalloc(sizeof(*pdata));
 	if (!pdata)
@@ -1871,9 +1915,10 @@ void iiod_client_close_event_stream(struct iio_event_stream_pdata *pdata)
 	/* Close the event stream using the default I/O, since there may
 	 * be a blocking event read operation pending on the I/O pipe dedicated
 	 * to this event stream. */
+	iio_mutex_lock(pdata->client->lock);
 	io = iiod_responder_get_default_io(pdata->client->responder);
-
 	iiod_io_exec_simple_command(io, &cmd);
+	iio_mutex_unlock(pdata->client->lock);
 
 	iiod_io_cancel(pdata->io);
 	iiod_io_unref(pdata->io);
@@ -1924,7 +1969,9 @@ int iiod_client_reg_read(struct iiod_client *client, const struct iio_device *de
 	buf.ptr = value;
 	buf.size = sizeof(*value);
 
+	iio_mutex_lock(client->lock);
 	ret = iiod_io_exec_command(io, &cmd, NULL, &buf);
+	iio_mutex_unlock(client->lock);
 	if (ret < 0)
 		return ret;
 
@@ -1940,6 +1987,7 @@ int iiod_client_reg_write(struct iiod_client *client, const struct iio_device *d
 	struct iiod_io *io = iiod_responder_get_default_io(client->responder);
 	struct iiod_command cmd;
 	struct iiod_buf buf;
+	int ret;
 
 	cmd.op = IIOD_OP_REG_WRITE;
 	cmd.dev = (uint8_t)iio_device_get_index(dev);
@@ -1948,7 +1996,11 @@ int iiod_client_reg_write(struct iiod_client *client, const struct iio_device *d
 	buf.ptr = &value;
 	buf.size = sizeof(value);
 
-	return iiod_io_exec_command(io, &cmd, &buf, NULL);
+	iio_mutex_lock(client->lock);
+	ret = iiod_io_exec_command(io, &cmd, &buf, NULL);
+	iio_mutex_unlock(client->lock);
+
+	return ret;
 }
 
 int iiod_client_refresh_format(struct iiod_client *client, const struct iio_device *dev,
@@ -1964,14 +2016,20 @@ int iiod_client_refresh_format(struct iiod_client *client, const struct iio_devi
 		.ptr = format_str,
 		.size = len,
 	};
+	int ret;
 
-	return iiod_io_exec_command(io, &cmd, NULL, &iiod_buf);
+	iio_mutex_lock(client->lock);
+	ret = iiod_io_exec_command(io, &cmd, NULL, &iiod_buf);
+	iio_mutex_unlock(client->lock);
+
+	return ret;
 }
 
 int iiod_client_nop(struct iiod_client *client)
 {
 	struct iiod_command cmd;
 	struct iiod_io *io;
+	int ret;
 
 	if (!iiod_client_uses_binary_interface(client))
 		return -ENOTSUP;
@@ -1980,6 +2038,10 @@ int iiod_client_nop(struct iiod_client *client)
 	cmd.dev = 0;
 	cmd.code = 0;
 
+	iio_mutex_lock(client->lock);
 	io = iiod_responder_get_default_io(client->responder);
-	return iiod_io_exec_simple_command(io, &cmd);
+	ret = iiod_io_exec_simple_command(io, &cmd);
+	iio_mutex_unlock(client->lock);
+
+	return ret;
 }

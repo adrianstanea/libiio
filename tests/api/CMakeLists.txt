@@ -11,6 +11,7 @@ set(API_TEST_TARGETS
     test_hwmon
     test_channel
     test_attr
+    test_attr_threads
     test_typed_attr
     test_buffer
     test_lowlevel)
