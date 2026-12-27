@@ -82,9 +82,10 @@ struct buffer_entry {
 	SLIST_HEAD(BlockList, block_entry) blocklist;
 	struct iio_mutex *lock;
 
-	/* Protected by buflist_lock. A closing entry stays in the list until it
-	 * is freed, but no new command can use it. */
-	bool closing;
+	/* Protected by buflist_lock. An entry is in the list from before its
+	 * buffer is opened until it is freed, so that nobody else can open the
+	 * same buffer. No new command can use it while it is unusable. */
+	bool unusable;
 	unsigned int nb_users;
 	struct iio_cond *unused_cond, *closed_cond;
 };

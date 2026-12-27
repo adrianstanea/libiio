@@ -54,7 +54,7 @@ static void free_block_entry(struct block_entry *entry)
 	free(entry);
 }
 
-/* The entry must be marked as closing, and buflist_lock released. */
+/* The entry must be marked as unusable, and buflist_lock released. */
 static void free_buffer_entry(struct buffer_entry *entry)
 {
 	struct block_entry *block_entry, *block_next;
@@ -540,18 +540,22 @@ static void handle_open_buffer(struct parser_pdata *pdata, const struct iiod_com
 		ret = -EEXIST;
 		goto err_destroy_closed_cond;
 	}
+
+	/* Reserve the place. No command can use the entry yet. */
+	entry->unusable = true;
+	SLIST_INSERT_HEAD(&bufferlist, entry, entry);
 	iio_mutex_unlock(buflist_lock);
 
 	buf = iio_device_get_buffer(dev, entry->idx);
 	if (!buf) {
 		ret = -ENODEV;
-		goto err_destroy_closed_cond;
+		goto err_remove_entry;
 	}
 
 	buf_stream = iio_buffer_open(buf, mask);
 	ret = iio_err(buf_stream);
 	if (ret)
-		goto err_destroy_closed_cond;
+		goto err_remove_entry;
 
 	/* Rewrite the "words" bitmask according to the mask object,
 	 * which may have been modified when creating the buffer. */
@@ -573,7 +577,7 @@ static void handle_open_buffer(struct parser_pdata *pdata, const struct iiod_com
 	entry->pdata = pdata;
 
 	iio_mutex_lock(buflist_lock);
-	SLIST_INSERT_HEAD(&bufferlist, entry, entry);
+	entry->unusable = false;
 	iio_mutex_unlock(buflist_lock);
 
 	IIO_DEBUG("Buffer %u created.\n", entry->idx);
@@ -587,6 +591,10 @@ static void handle_open_buffer(struct parser_pdata *pdata, const struct iiod_com
 	iiod_io_send_response(io, (int32_t)data.size, &data, 1);
 	return;
 
+err_remove_entry:
+	iio_mutex_lock(buflist_lock);
+	SLIST_REMOVE(&bufferlist, entry, buffer_entry, entry);
+	iio_mutex_unlock(buflist_lock);
 err_destroy_closed_cond:
 	iio_cond_destroy(entry->closed_cond);
 err_destroy_unused_cond:
@@ -616,7 +624,7 @@ static struct buffer_entry *get_iio_buffer_entry(
 	iio_mutex_lock(buflist_lock);
 	entry = get_iio_buffer_entry_unlocked(pdata, cmd);
 	if (!iio_err(entry)) {
-		if (entry->closing)
+		if (entry->unusable)
 			entry = iio_ptr(-EBADF);
 		else
 			entry->nb_users++;
@@ -677,14 +685,14 @@ static void handle_close_buffer(struct parser_pdata *pdata, const struct iiod_co
 
 	entry = get_iio_buffer_entry_unlocked(pdata, cmd);
 	ret = iio_err(entry);
-	if (!ret && entry->closing)
+	if (!ret && entry->unusable)
 		ret = -EBADF;
 	if (ret) {
 		iio_mutex_unlock(buflist_lock);
 		goto out_send_response;
 	}
 
-	entry->closing = true;
+	entry->unusable = true;
 	iio_mutex_unlock(buflist_lock);
 	free_buffer_entry(entry);
 	ret = 0;
@@ -1409,14 +1417,14 @@ static void iiod_responder_free_resources(struct parser_pdata *pdata)
 
 	/* Only free the buffers that this client created */
 	while ((buf_entry = get_client_buffer_entry_unlocked(pdata))) {
-		if (buf_entry->closing) {
+		if (buf_entry->unusable) {
 			/* Another connection is closing this buffer. It still
 			 * needs the responder of this one, so wait for it. */
 			iio_cond_wait(buf_entry->closed_cond, buflist_lock, -1);
 			continue;
 		}
 
-		buf_entry->closing = true;
+		buf_entry->unusable = true;
 		iio_mutex_unlock(buflist_lock);
 		free_buffer_entry(buf_entry);
 		iio_mutex_lock(buflist_lock);
