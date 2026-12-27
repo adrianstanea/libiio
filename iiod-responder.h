@@ -131,6 +131,13 @@ void iiod_io_ref(struct iiod_io *io);
 /* Decrease the internal reference counter. If zero, the iiod_io instance is freed. */
 void iiod_io_unref(struct iiod_io *io);
 
+/* Give <data> to the iiod_io, which frees it when the last reference is gone.
+ * The reader thread holds a reference while it receives a response. The buffer
+ * for the responses of an iiod_io other than the default one must be in this
+ * memory, as the reader thread writes to it directly, even after
+ * iiod_io_cancel() or a timeout. */
+void iiod_io_set_data(struct iiod_io *io, void *data);
+
 /* Read the command's additional data, if any. */
 int iiod_command_data_read(struct iiod_command_data *data, const struct iiod_buf *buf);
 

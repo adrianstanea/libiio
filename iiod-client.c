@@ -76,7 +76,7 @@ struct iio_block_pdata {
 struct iio_event_stream_pdata {
 	struct iiod_client *client;
 	const struct iio_device *dev;
-	struct iio_event event;
+	struct iio_event *event;
 	struct iiod_io *io;
 	uint16_t idx;
 };
@@ -1606,6 +1606,9 @@ struct iio_block_pdata *iiod_client_create_block(
 	if (ret)
 		goto err_free_data;
 
+	/* A block can be freed while its data is still arriving. */
+	iiod_io_set_data(block->io, block->data);
+
 	cmd.op = IIOD_OP_CREATE_BLOCK;
 	cmd.dev = (uint8_t)iio_device_get_index(pdata->dev);
 	cmd.code = pdata->idx | (block->idx << 16);
@@ -1622,7 +1625,9 @@ struct iio_block_pdata *iiod_client_create_block(
 	return block;
 
 err_free_io:
+	/* This frees the data as well. */
 	iiod_io_unref(block->io);
+	goto err_free_mutex;
 err_free_data:
 	free(block->data);
 err_free_mutex:
@@ -1650,12 +1655,14 @@ void iiod_client_free_block(struct iio_block_pdata *block)
 	 * command through the main I/O as the block's I/O stream is
 	 * disrupted. */
 	iiod_io_cancel(block->io);
+
+	/* The data is freed with the block's I/O, once the reader thread does
+	 * not write to it anymore. */
 	iiod_io_unref(block->io);
 
 	io = iiod_responder_get_default_io(client->responder);
 	iiod_io_exec_simple_command(io, &cmd);
 
-	free(block->data);
 	iio_mutex_destroy(block->lock);
 	free(block);
 }
@@ -1789,8 +1796,8 @@ static int iiod_client_request_event_read(struct iio_event_stream_pdata *pdata)
 		.dev = (uint8_t)iio_device_get_index(pdata->dev),
 	};
 	struct iiod_buf buf = {
-		.ptr = &pdata->event,
-		.size = sizeof(pdata->event),
+		.ptr = pdata->event,
+		.size = sizeof(*pdata->event),
 	};
 	int err;
 
@@ -1827,10 +1834,21 @@ struct iio_event_stream_pdata *iiod_client_open_event_stream(
 	pdata->client = client;
 	pdata->idx = idx;
 
+	pdata->event = zalloc(sizeof(*pdata->event));
+	if (!pdata->event) {
+		err = -ENOMEM;
+		goto err_free_pdata;
+	}
+
 	pdata->io = iiod_responder_create_io(client->responder, idx);
 	err = iio_err(pdata->io);
-	if (err)
+	if (err) {
+		free(pdata->event);
 		goto err_free_pdata;
+	}
+
+	/* The stream can be closed while an event is still arriving. */
+	iiod_io_set_data(pdata->io, pdata->event);
 
 	err = iiod_io_exec_simple_command(pdata->io, &cmd);
 	if (err)
@@ -1898,7 +1916,7 @@ int iiod_client_read_event(
 	if (ret >= 0) {
 		/* We have a response from the last command.
 		 * Copy the event to the output buffer. */
-		*out_event = pdata->event;
+		*out_event = *pdata->event;
 
 		/* Request a new event. */
 		ret = iiod_client_request_event_read(pdata);

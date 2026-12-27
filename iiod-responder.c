@@ -69,6 +69,9 @@ struct iiod_io {
 	int timeout_ms;
 
 	struct iio_task_token *write_token;
+
+	/* Memory that is freed together with this I/O object, or NULL */
+	void *data;
 };
 
 struct iiod_responder {
@@ -877,7 +880,13 @@ static void iiod_io_destroy(struct iiod_io *io)
 {
 	iio_mutex_destroy(io->lock);
 	iio_cond_destroy(io->cond);
+	free(io->data);
 	free(io);
+}
+
+void iiod_io_set_data(struct iiod_io *io, void *data)
+{
+	io->data = data;
 }
 
 static void iiod_io_ref_unlocked(struct iiod_io *io)
