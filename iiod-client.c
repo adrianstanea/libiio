@@ -30,6 +30,9 @@ struct iiod_client {
 
 	struct iiod_responder *responder;
 
+	/* The size of a write does not matter to the server */
+	bool byte_stream;
+
 	/* TODO: atomic? */
 	uint16_t next_evstream_idx;
 };
@@ -278,6 +281,7 @@ struct iiod_client *iiod_client_new(const struct iio_context_params *params,
 	client->ops = ops;
 	client->desc = desc;
 	client->responder = NULL;
+	client->byte_stream = false;
 	client->next_evstream_idx = (uint16_t)-1;
 
 	err = iiod_client_enable_binary(client);
@@ -950,10 +954,29 @@ static ssize_t iiod_client_read_cb(void *d, const struct iiod_buf *buf, size_t n
 static ssize_t iiod_client_write_cb(void *d, const struct iiod_buf *buf, size_t nb)
 {
 	struct iiod_client *client = d;
+	unsigned int i = 0;
 	ssize_t ret, count = 0;
-	unsigned int i;
+	char small[64];
+	size_t len = 0;
 
-	for (i = 0; i < nb; i++) {
+	/* The backend can be cancelled between two writes. The server would then
+	 * wait for the rest of the command, with the buffer locked. So send the
+	 * command together with its small data. Blocks of samples still follow
+	 * in a write of their own. */
+	if (client->byte_stream) {
+		for (; i < nb && buf[i].size <= sizeof(small) - len; i++) {
+			memcpy(&small[len], buf[i].ptr, buf[i].size);
+			len += buf[i].size;
+		}
+	}
+
+	if (len) {
+		count = iiod_client_write_all(client, small, len);
+		if (count <= 0)
+			return count;
+	}
+
+	for (; i < nb; i++) {
 		ret = iiod_client_write_all(client, buf[i].ptr, buf[i].size);
 		if (ret <= 0)
 			return ret;
@@ -1775,6 +1798,11 @@ out_unlock:
 	iio_mutex_unlock(block->lock);
 
 	return ret;
+}
+
+void iiod_client_set_byte_stream(struct iiod_client *client)
+{
+	client->byte_stream = true;
 }
 
 bool iiod_client_uses_binary_interface(const struct iiod_client *client)
