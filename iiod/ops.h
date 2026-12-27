@@ -81,6 +81,12 @@ struct buffer_entry {
 
 	SLIST_HEAD(BlockList, block_entry) blocklist;
 	struct iio_mutex *lock;
+
+	/* Protected by buflist_lock. A closing entry stays in the list until it
+	 * is freed, but no new command can use it. */
+	bool closing;
+	unsigned int nb_users;
+	struct iio_cond *unused_cond, *closed_cond;
 };
 
 struct evstream_entry {
