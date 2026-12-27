@@ -59,6 +59,10 @@ struct iiod_io {
 	/* Set when the waiter gave up on the response; protected by io->lock. */
 	bool r_abandoned;
 
+	/* Number of responses that are still to come for requests that nobody
+	 * waits for anymore; protected by priv->lock. */
+	unsigned int nb_stale;
+
 	/* Reference counter */
 	unsigned int refcnt;
 
@@ -117,7 +121,8 @@ uint64_t iiod_responder_read_counter_us(void)
 	return read_counter_us();
 }
 
-static void __iiod_io_cancel_unlocked(struct iiod_io *io)
+/* Returns true if the entry was in the readers list */
+static bool __iiod_io_cancel_unlocked(struct iiod_io *io)
 {
 	struct iiod_responder *priv = io->responder;
 	struct iiod_io *tmp;
@@ -125,14 +130,17 @@ static void __iiod_io_cancel_unlocked(struct iiod_io *io)
 	/* Discard the entry from the readers list */
 	if (io == priv->readers) {
 		priv->readers = io->r_next;
+		return true;
 	} else if (priv->readers) {
 		for (tmp = priv->readers; tmp->r_next; tmp = tmp->r_next) {
 			if (tmp->r_next == io) {
 				tmp->r_next = io->r_next;
-				break;
+				return true;
 			}
 		}
 	}
+
+	return false;
 }
 
 static ssize_t iiod_rw_all(struct iiod_responder *priv, const struct iiod_buf *cmd_buf,
@@ -366,6 +374,19 @@ static int iiod_responder_reader_worker(struct iiod_responder *priv)
 			if (ret < 0)
 				break;
 
+			continue;
+		}
+
+		/* The responses come in the order of the requests, so the first
+		 * ones belong to the requests that timed out, even if there is
+		 * a new request with the same ID by now. */
+		if (cmd.client_id == priv->default_io->client_id && priv->default_io->nb_stale) {
+			priv->default_io->nb_stale--;
+
+			iio_mutex_unlock(priv->lock);
+			if (cmd.code > 0)
+				iiod_discard_data(priv, cmd.code);
+			iio_mutex_lock(priv->lock);
 			continue;
 		}
 
@@ -615,7 +636,8 @@ int32_t iiod_io_wait_for_response(struct iiod_io *io)
 	 * priv->lock: the reader thread calls iiod_responder_signal_io() with
 	 * priv->lock held, and that function takes io->lock. */
 	iio_mutex_lock(priv->lock);
-	__iiod_io_cancel_unlocked(io);
+	if (__iiod_io_cancel_unlocked(io))
+		io->nb_stale++;
 	iio_mutex_unlock(priv->lock);
 
 	iio_mutex_lock(io->lock);
