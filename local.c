@@ -639,7 +639,7 @@ static int local_reg_read(const struct iio_device *dev, uint32_t address, uint32
 	char buf[1024];
 	char addr_str[32];
 	char val_str[32];
-	FILE *f;
+	FILE *f, *f_read;
 	int fd;
 	ssize_t ret;
 
@@ -670,16 +670,27 @@ static int local_reg_read(const struct iio_device *dev, uint32_t address, uint32
 		goto unlock;
 	}
 
-	rewind(f);
-	ret = fread(val_str, 1, sizeof(val_str) - 1, f);
-	if (!feof(f)) {
-		ret = -EFBIG;
-		goto unlock;
-	}
-	if (ferror(f)) {
+	/* This file cannot seek, and on recent kernels writing the address moves
+	 * the file position. Open the file again to read it from the start; the
+	 * lock is still held through the first file descriptor. */
+	f_read = fopen(buf, "r");
+	if (!f_read) {
 		ret = -errno;
 		goto unlock;
 	}
+
+	ret = fread(val_str, 1, sizeof(val_str) - 1, f_read);
+	if (ferror(f_read)) {
+		ret = -errno;
+		fclose(f_read);
+		goto unlock;
+	}
+	if (!feof(f_read)) {
+		ret = -EFBIG;
+		fclose(f_read);
+		goto unlock;
+	}
+	fclose(f_read);
 
 	if (ret > 0)
 		val_str[ret - 1] = '\0';
