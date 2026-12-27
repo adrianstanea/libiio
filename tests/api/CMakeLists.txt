@@ -67,6 +67,25 @@ if (WITH_EMU_BACKEND)
     endforeach ()
 endif ()
 
+# Late responses of a server, which the test brings along
+if (WITH_NETWORK_BACKEND AND WITH_ZSTD AND NOT WIN32)
+    find_package(Threads REQUIRED)
+    add_executable(test_late_responses test_late_responses.c)
+    target_link_libraries(test_late_responses PRIVATE test_common iio
+                                                      Threads::Threads)
+    target_include_directories(
+        test_late_responses PRIVATE ${CMAKE_SOURCE_DIR}
+                                    ${CMAKE_SOURCE_DIR}/include
+                                    ${CMAKE_BINARY_DIR})
+    set_target_properties(
+        test_late_responses
+        PROPERTIES C_STANDARD 99
+                   C_STANDARD_REQUIRED ON
+                   C_EXTENSIONS OFF)
+    add_test(NAME test_late_responses COMMAND test_late_responses)
+    set_tests_properties(test_late_responses PROPERTIES LABELS "api" TIMEOUT 60)
+endif ()
+
 # Master test runner
 add_executable(run_all_api_tests run_all_api_tests.c)
 target_link_libraries(run_all_api_tests PRIVATE test_common iio)
