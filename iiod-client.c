@@ -1759,6 +1759,11 @@ int iiod_client_dequeue_block(struct iio_block_pdata *block, bool nonblock)
 		goto out_unlock;
 	}
 
+	/* The blocks queued before this one can keep the server busy for longer
+	 * than the timeout, so count it from now on, as the local backend does. */
+	if (!nonblock)
+		iiod_io_restart_response_timeout(block->io);
+
 	/* Retrieve return code of enqueue. If there is none in time, the server
 	 * still owes us the response, so the next dequeue must wait for that one.
 	 * If we asked again, there would be two, and the second one would be taken

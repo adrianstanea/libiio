@@ -188,6 +188,10 @@ int iiod_io_try_wait_for_response(struct iiod_io *io, int32_t *code);
 
 _Bool iiod_io_has_response(struct iiod_io *io);
 
+/* Count the timeout of a pending response from now on, and not from when the
+ * response was requested. */
+void iiod_io_restart_response_timeout(struct iiod_io *io);
+
 void iiod_io_cancel_response(struct iiod_io *io);
 
 #endif /* __IIOD_RESPONDER_H__ */
