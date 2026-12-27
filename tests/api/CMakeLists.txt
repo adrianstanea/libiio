@@ -52,6 +52,21 @@ foreach (test ${API_TEST_TARGETS})
     endif ()
 endforeach ()
 
+# Tasks, which need the threads of the library
+if (NOT NO_THREADS)
+    add_executable(test_task test_task.c)
+    target_link_libraries(test_task PRIVATE test_common iio)
+    target_include_directories(test_task PRIVATE ${CMAKE_SOURCE_DIR}/include
+                                                 ${CMAKE_BINARY_DIR})
+    set_target_properties(
+        test_task
+        PROPERTIES C_STANDARD 99
+                   C_STANDARD_REQUIRED ON
+                   C_EXTENSIONS OFF)
+    add_test(NAME test_task COMMAND test_task)
+    set_tests_properties(test_task PROPERTIES LABELS "api" TIMEOUT 60)
+endif ()
+
 # emu tests
 if (WITH_EMU_BACKEND)
     file(GLOB EMU_XML_FILES "${CMAKE_SOURCE_DIR}/tests/resources/xmls/*.xml")
