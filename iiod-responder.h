@@ -177,8 +177,14 @@ static inline int iiod_io_send_response_code(struct iiod_io *io, int32_t code)
 /* Asynchronous variant of iiod_io_get_response */
 int iiod_io_get_response_async(struct iiod_io *io, const struct iiod_buf *buf, size_t nb);
 
-/* Wait for iiod_io_get_response_async to be done. */
+/* Wait for iiod_io_get_response_async to be done. After a timeout the response
+ * is dropped when it arrives. */
 int32_t iiod_io_wait_for_response(struct iiod_io *io);
+
+/* Same as iiod_io_wait_for_response(), but keeps the request after a timeout:
+ * returns zero and sets <code> if there is a response, or a negative error code
+ * if there is none yet. In that case, call it again later. */
+int iiod_io_try_wait_for_response(struct iiod_io *io, int32_t *code);
 
 _Bool iiod_io_has_response(struct iiod_io *io);
 

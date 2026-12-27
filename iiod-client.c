@@ -1714,6 +1714,7 @@ int iiod_client_dequeue_block(struct iio_block_pdata *block, bool nonblock)
 	struct iiod_client_buffer_pdata *pdata = block->buffer;
 	struct iiod_command cmd;
 	struct iiod_buf buf;
+	int32_t code;
 	bool is_rx;
 	int ret;
 
@@ -1758,8 +1759,15 @@ int iiod_client_dequeue_block(struct iio_block_pdata *block, bool nonblock)
 		goto out_unlock;
 	}
 
-	/* Retrieve return code of enqueue */
-	ret = (int)iiod_io_wait_for_response(block->io);
+	/* Retrieve return code of enqueue. If there is none in time, the server
+	 * still owes us the response, so the next dequeue must wait for that one.
+	 * If we asked again, there would be two, and the second one would be taken
+	 * as the response to the next enqueue. */
+	ret = iiod_io_try_wait_for_response(block->io, &code);
+	if (ret)
+		goto out_unlock;
+
+	ret = (int)code;
 	if (ret < 0) {
 		if ((ret & 0xffff) == 0) {
 			/* Low 16 bits are clear - the block wasn't enqueued. */

@@ -545,13 +545,19 @@ int iiod_io_wait_for_command_done(struct iiod_io *io)
 
 bool iiod_io_has_response(struct iiod_io *io)
 {
-	if (io->r_done)
-		return true;
+	bool done;
 
-	if (io->timeout_ms <= 0)
-		return false;
+	iio_mutex_lock(io->lock);
 
-	return read_counter_us() - io->w_io.start_time > (uint64_t)io->timeout_ms * 1000;
+	done = io->r_done;
+
+	if (!done && io->timeout_ms > 0) {
+		done = read_counter_us() - io->r_io.start_time > (uint64_t)io->timeout_ms * 1000;
+	}
+
+	iio_mutex_unlock(io->lock);
+
+	return done;
 }
 
 static int iiod_io_cond_wait(const struct iiod_io *io)
@@ -573,35 +579,51 @@ static int iiod_io_cond_wait(const struct iiod_io *io)
 	return -ETIMEDOUT;
 }
 
-int32_t iiod_io_wait_for_response(struct iiod_io *io)
+int iiod_io_try_wait_for_response(struct iiod_io *io, int32_t *code)
 {
-	struct iiod_responder *priv = io->responder;
-	int32_t code;
 	int ret = 0;
 
 	iio_mutex_lock(io->lock);
 
-	while (!io->r_done) {
+	while (!io->r_done && !ret)
 		ret = iiod_io_cond_wait(io);
-		if (ret) {
-			/* Drop io->lock before taking priv->lock: the reader
-			 * thread calls iiod_responder_signal_io() with priv->lock
-			 * held, and that function takes io->lock. */
-			iio_mutex_unlock(io->lock);
 
-			iio_mutex_lock(priv->lock);
-			__iiod_io_cancel_unlocked(io);
-			iio_mutex_unlock(priv->lock);
+	if (io->r_done) {
+		*code = io->r_io.cmd.code;
+		ret = 0;
+	} else {
+		/* The next wait gets the full timeout again */
+		io->r_io.start_time = read_counter_us();
+	}
 
-			iio_mutex_lock(io->lock);
+	iio_mutex_unlock(io->lock);
 
-			if (!io->r_done) {
-				io->r_io.cmd.code = ret;
-				io->r_done = true;
-				io->r_abandoned = true;
-			}
-			break;
-		}
+	return ret;
+}
+
+int32_t iiod_io_wait_for_response(struct iiod_io *io)
+{
+	struct iiod_responder *priv = io->responder;
+	int32_t code;
+	int ret;
+
+	ret = iiod_io_try_wait_for_response(io, &code);
+	if (!ret)
+		return code;
+
+	/* Give up on the response. This must not hold io->lock while taking
+	 * priv->lock: the reader thread calls iiod_responder_signal_io() with
+	 * priv->lock held, and that function takes io->lock. */
+	iio_mutex_lock(priv->lock);
+	__iiod_io_cancel_unlocked(io);
+	iio_mutex_unlock(priv->lock);
+
+	iio_mutex_lock(io->lock);
+
+	if (!io->r_done) {
+		io->r_io.cmd.code = ret;
+		io->r_done = true;
+		io->r_abandoned = true;
 	}
 
 	code = io->r_io.cmd.code;
@@ -680,9 +702,11 @@ int iiod_io_get_response_async(struct iiod_io *io, const struct iiod_buf *buf, s
 	io->r_io.start_time = read_counter_us();
 	iio_mutex_unlock(io->lock);
 
+	/* Add it to the readers list, where it must not be twice: the list
+	 * would then never end. */
+	__iiod_io_cancel_unlocked(io);
 	io->r_next = NULL;
 
-	/* Add it to the readers list */
 	if (!priv->readers) {
 		priv->readers = io;
 	} else {
