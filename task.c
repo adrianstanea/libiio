@@ -20,7 +20,7 @@ struct iio_task_token {
 
 	struct iio_cond *done_cond;
 	struct iio_mutex *done_lock;
-	bool done, autoclear;
+	bool done, autoclear, running;
 	int ret;
 };
 
@@ -39,6 +39,7 @@ static void iio_task_process(struct iio_task *task)
 {
 	struct iio_task_token *entry;
 	bool autoclear;
+	int ret;
 
 	/* Signal that we're idle */
 	iio_cond_signal(task->cond);
@@ -57,12 +58,22 @@ static void iio_task_process(struct iio_task *task)
 
 	entry = task->list;
 	task->list = entry->next;
+
+	/* A token can be enqueued again while its previous run is still
+	 * finishing, which then marks it as done. Clear the flag, so that
+	 * nobody frees the token during this run. */
+	iio_mutex_lock(entry->done_lock);
+	entry->done = false;
+	entry->running = true;
+	iio_mutex_unlock(entry->done_lock);
 	iio_mutex_unlock(task->lock);
 
-	entry->ret = task->fn(task->firstarg, entry->elm);
+	ret = task->fn(task->firstarg, entry->elm);
 
 	iio_mutex_lock(entry->done_lock);
+	entry->ret = ret;
 	entry->done = true;
+	entry->running = false;
 	autoclear = entry->autoclear;
 	iio_cond_signal(entry->done_cond);
 	iio_mutex_unlock(entry->done_lock);
@@ -107,6 +118,19 @@ static int iio_task_sync_core(struct iio_task_token *token, int timeout_ms, bool
 		iio_task_token_destroy(token);
 
 	return ret;
+}
+
+/* Mark a token that was removed from the list as done. If its previous run is
+ * still finishing, the token is still in use, and that run marks it instead. */
+static void iio_task_token_abort(struct iio_task_token *token, int err)
+{
+	iio_mutex_lock(token->done_lock);
+	if (!token->running) {
+		token->done = true;
+		token->ret = err;
+		iio_cond_signal(token->done_cond);
+	}
+	iio_mutex_unlock(token->done_lock);
 }
 
 static bool iio_task_token_find(struct iio_task *task, struct iio_task_token *token, bool del)
@@ -312,11 +336,7 @@ void iio_task_flush(struct iio_task *task)
 		task->list = token->next;
 		iio_mutex_unlock(task->lock);
 
-		iio_mutex_lock(token->done_lock);
-		token->done = true;
-		token->ret = -EINTR;
-		iio_cond_signal(token->done_cond);
-		iio_mutex_unlock(token->done_lock);
+		iio_task_token_abort(token, -EINTR);
 
 		iio_mutex_lock(task->lock);
 	}
@@ -365,13 +385,8 @@ void iio_task_cancel(struct iio_task_token *token)
 	found = iio_task_token_find(task, token, true);
 	iio_mutex_unlock(task->lock);
 
-	if (found) {
-		iio_mutex_lock(token->done_lock);
-		token->done = true;
-		token->ret = -ETIMEDOUT;
-		iio_cond_signal(token->done_cond);
-		iio_mutex_unlock(token->done_lock);
-	}
+	if (found)
+		iio_task_token_abort(token, -ETIMEDOUT);
 
 	/* If it wasn't removed from the list, it's being processed or
 	 * has been processed already; there is nothing to do here. */
