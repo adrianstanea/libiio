@@ -481,6 +481,26 @@ TEST_FUNCTION(block_response_ends_after_timeout)
 	check_block_after_timeout(0, LATE_MS);
 }
 
+/* With a deep queue, a block can wait for longer than the timeout before
+ * its turn comes. The timeout must count from the dequeue. */
+TEST_FUNCTION(block_timeout_starts_with_the_dequeue)
+{
+	struct iio_context *ctx = open_context();
+	struct capture cap = start_capture(ctx);
+	int ret;
+
+	set_late(IIOD_OP_TRANSFER_BLOCK, TIMEOUT_MS * 2, 0);
+	ret = iio_block_enqueue(cap.block, 0, false);
+	TEST_ASSERT_EQ(ret, 0, "The block should be enqueued");
+
+	sleep_ms(LATE_MS);
+	ret = iio_block_dequeue(cap.block, false);
+	TEST_ASSERT_EQ(ret, 0, "The dequeue should wait for its own timeout");
+
+	stop_capture(&cap);
+	iio_context_destroy(ctx);
+}
+
 TEST_FUNCTION(late_response_is_not_taken_for_the_next_one)
 {
 	struct iio_context *ctx = open_context();
@@ -531,6 +551,7 @@ int main(void)
 	RUN_TEST(event_stream_is_closed_while_event_arrives);
 	RUN_TEST(block_response_starts_after_timeout);
 	RUN_TEST(block_response_ends_after_timeout);
+	RUN_TEST(block_timeout_starts_with_the_dequeue);
 	RUN_TEST(late_response_is_not_taken_for_the_next_one);
 
 	TEST_SUMMARY();

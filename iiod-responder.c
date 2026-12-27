@@ -581,6 +581,13 @@ bool iiod_io_has_response(struct iiod_io *io)
 	return done;
 }
 
+void iiod_io_restart_response_timeout(struct iiod_io *io)
+{
+	iio_mutex_lock(io->lock);
+	io->r_io.start_time = read_counter_us();
+	iio_mutex_unlock(io->lock);
+}
+
 static int iiod_io_cond_wait(const struct iiod_io *io)
 {
 	uint64_t diff_ms;
