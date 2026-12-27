@@ -131,6 +131,13 @@ void iiod_io_ref(struct iiod_io *io);
 /* Decrease the internal reference counter. If zero, the iiod_io instance is freed. */
 void iiod_io_unref(struct iiod_io *io);
 
+/* Give <data> to the iiod_io, which frees it when the last reference is gone.
+ * The reader thread holds a reference while it receives a response. The buffer
+ * for the responses of an iiod_io other than the default one must be in this
+ * memory, as the reader thread writes to it directly, even after
+ * iiod_io_cancel() or a timeout. */
+void iiod_io_set_data(struct iiod_io *io, void *data);
+
 /* Read the command's additional data, if any. */
 int iiod_command_data_read(struct iiod_command_data *data, const struct iiod_buf *buf);
 
@@ -170,8 +177,14 @@ static inline int iiod_io_send_response_code(struct iiod_io *io, int32_t code)
 /* Asynchronous variant of iiod_io_get_response */
 int iiod_io_get_response_async(struct iiod_io *io, const struct iiod_buf *buf, size_t nb);
 
-/* Wait for iiod_io_get_response_async to be done. */
+/* Wait for iiod_io_get_response_async to be done. After a timeout the response
+ * is dropped when it arrives. */
 int32_t iiod_io_wait_for_response(struct iiod_io *io);
+
+/* Same as iiod_io_wait_for_response(), but keeps the request after a timeout:
+ * returns zero and sets <code> if there is a response, or a negative error code
+ * if there is none yet. In that case, call it again later. */
+int iiod_io_try_wait_for_response(struct iiod_io *io, int32_t *code);
 
 _Bool iiod_io_has_response(struct iiod_io *io);
 
