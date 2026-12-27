@@ -343,6 +343,8 @@ static struct iiod_client *network_setup_iiod_client(
 		goto err_free_iiod_client;
 	}
 
+	iiod_client_set_byte_stream(client);
+
 	return client;
 
 err_free_iiod_client:
@@ -788,6 +790,7 @@ static struct iio_context *network_create_context(
 	if (ret)
 		goto err_cleanup_cancel;
 
+	iiod_client_set_byte_stream(iiod_client);
 	pdata->iiod_client = iiod_client;
 
 	if (host && host[0])

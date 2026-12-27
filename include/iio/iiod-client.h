@@ -36,6 +36,11 @@ __api void iiod_client_destroy(struct iiod_client *client);
 
 __api bool iiod_client_uses_binary_interface(const struct iiod_client *client);
 
+/* Tell the client that the backend sends a stream of bytes, so that the size of
+ * a single write does not matter to the server. This is not the case for USB,
+ * where data that does not fit into the server's read can be lost. */
+__api void iiod_client_set_byte_stream(struct iiod_client *client);
+
 __api const struct iio_device *iiod_client_get_trigger(
 		struct iiod_client *client, const struct iio_device *dev);
 

@@ -237,6 +237,7 @@ global:
 	iiod_client_refresh_format;
 	iiod_client_reg_read;
 	iiod_client_reg_write;
+	iiod_client_set_byte_stream;
 	iiod_client_set_timeout;
 	iiod_client_set_trigger;
 	iiod_client_uses_binary_interface;
