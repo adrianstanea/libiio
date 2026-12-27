@@ -848,6 +848,7 @@ static void handle_transfer_block(struct parser_pdata *pdata, const struct iiod_
 	struct buffer_entry *entry;
 	struct block_entry *block_entry;
 	struct iio_block *block;
+	struct iiod_io *io;
 	struct iiod_buf readbuf;
 	uint64_t bytes_used;
 	int ret;
@@ -910,8 +911,13 @@ out_unlock:
 	/* The return code and/or data will be sent from the task handler. */
 	return;
 out_send_response:
+	/* The block can be freed through another connection as soon as the lock
+	 * is released, so keep its iiod_io until the response is sent. */
+	io = block_entry->io;
+	iiod_io_ref(io);
 	iio_mutex_unlock(entry->lock);
-	iiod_io_send_response_code(block_entry->io, ret);
+	iiod_io_send_response_code(io, ret);
+	iiod_io_unref(io);
 }
 
 static void handle_retry_dequeue_block(struct parser_pdata *pdata, const struct iiod_command *cmd,
@@ -920,6 +926,7 @@ static void handle_retry_dequeue_block(struct parser_pdata *pdata, const struct 
 	struct buffer_entry *entry;
 	struct block_entry *block_entry;
 	struct iio_block *block;
+	struct iiod_io *io;
 	int ret;
 
 	entry = get_iio_buffer_entry(pdata, cmd);
@@ -948,8 +955,13 @@ out_unlock:
 	return;
 
 out_send_response:
+	/* The block can be freed through another connection as soon as the lock
+	 * is released, so keep its iiod_io until the response is sent. */
+	io = block_entry->io;
+	iiod_io_ref(io);
 	iio_mutex_unlock(entry->lock);
-	iiod_io_send_response_code(block_entry->io, ret);
+	iiod_io_send_response_code(io, ret);
+	iiod_io_unref(io);
 }
 
 void iiod_set_event(struct iio_event_stream *stream, const struct iio_event *event,
